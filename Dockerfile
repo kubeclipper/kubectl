@@ -5,7 +5,8 @@
    ARG TARGETOS
    ARG TARGETARCH
    
-   ARG KUBECTL_VERSION=v1.34.2
+   ARG KUBECTL_VERSION=v1.37.4
+   ARG CALICO_VERSION=v3.33.1
    ARG HELM_VERSION=v3.18.5
    ARG KUSTOMIZE_VERSION=v5.7.1
    
@@ -25,6 +26,14 @@
        curl -fsSLo /tmp/kubectl.sha256 https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/${TARGETOS}/${TARGETARCH}/kubectl.sha256 && \
        echo "$(cat /tmp/kubectl.sha256)  /tmp/kubectl" | sha256sum -c - && \
        chmod +x /tmp/kubectl
+
+   # ----- Download and verify calicoctl -----
+   RUN asset="calicoctl-${TARGETOS}-${TARGETARCH}" && \
+       release="https://github.com/projectcalico/calico/releases/download/${CALICO_VERSION}" && \
+       curl -fsSLO "${release}/${asset}" && \
+       curl -fsSLo calicoctl.SHA256SUMS "${release}/SHA256SUMS" && \
+       awk -v asset="$asset" '$2 == asset' calicoctl.SHA256SUMS | sha256sum -c - && \
+       install -m 0755 "$asset" /tmp/calicoctl
    
    # ----- Download and verify kustomize -----
    # GitHub release tag: kustomize/vX.Y.Z
@@ -57,6 +66,7 @@
    # Copy verified binaries
    COPY --from=builder /tmp/helm /usr/local/bin/helm
    COPY --from=builder /tmp/kubectl /usr/local/bin/kubectl
+   COPY --from=builder /tmp/calicoctl /usr/local/bin/calicoctl
    COPY --from=builder /tmp/kustomize /usr/local/bin/kustomize
    
    # Enable kubectl bash completion globally
