@@ -3,49 +3,40 @@ name: build
 on:
   push:
     branches:
-      - 'main'
+      - main
       - 'release-*'
     tags:
       - 'v*'
+
+permissions:
+  contents: read
 
 jobs:
   buildx:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v2
-
-      - name: Prepare
-        id: prepare
-        run: |
-          VERSION=latest
-
-          if [[ $GITHUB_REF == refs/tags/* ]]; then
-            VERSION=${GITHUB_REF#refs/tags/}
-          fi
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            VERSION=nightly
-          fi
-          echo ::set-output name=version::${VERSION}
-
-      - name: Set up docker buildx
-        id: buildx
-        uses: crazy-max/ghaction-docker-buildx@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
-          buildx-version: latest
-          qemu-version: latest
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Available platforms
-        run: echo ${{ steps.buildx.outputs.platforms }}
-
-      - name: Docker login
-        env:
-          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
-          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+      - name: Publish and verify the two runtime platforms
+        shell: bash
         run: |
-          echo "${DOCKER_PASSWORD}" | docker login --username "${DOCKER_USERNAME}" --password-stdin
-
-      - name: Run buildx
-        run: |
-          docker buildx build --platform linux/amd64,linux/arm64 --push --file ./Dockerfile -t kubeclipper/kubectl:${{ steps.prepare.outputs.version }} .
-
+          set -euo pipefail
+          tag=latest
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          image=kubeclipper/kubectl
+          metadata="$RUNNER_TEMP/build.json"
+          # ACR cannot mirror the extra attestation manifests in this index.
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --provenance=false --sbom=false --metadata-file "$metadata" \
+            --push -t "$image:$tag" .
+          digest="$(jq -er '."containerimage.digest"' "$metadata")"
+          docker buildx imagetools inspect --raw "$image@$digest" |
+            jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
