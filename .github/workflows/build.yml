@@ -18,6 +18,11 @@ permissions:
   contents: read
   packages: write
 
+# Serialize writes so an older build cannot finish after a newer publication.
+concurrency:
+  group: kubectl-publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   buildx:
     if: github.event_name == 'push' && github.repository == 'kubeclipper/kubectl'
@@ -41,20 +46,38 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag=latest
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            tag="$GITHUB_REF_NAME"
+          version=$(awk '$1 == "ARG" && $2 ~ /^KUBECTL_VERSION=/ {
+            sub(/^KUBECTL_VERSION=/, "", $2); print $2
+          }' Dockerfile)
+          if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected one ARG KUBECTL_VERSION=vX.Y.Z in Dockerfile"
+            exit 1
+          fi
+          tags=("$version")
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            tags+=(latest)
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tags=("$GITHUB_REF_NAME")
           fi
           image=kubeclipper/kubectl
+          args=()
+          for tag in "${tags[@]}"; do
+            args+=(-t "$image:$tag" -t "ghcr.io/$image:$tag")
+          done
           metadata="$RUNNER_TEMP/build.json"
           # ACR cannot mirror the extra attestation manifests in this index.
           docker buildx build --platform linux/amd64,linux/arm64 \
             --provenance=false --sbom=false --metadata-file "$metadata" \
-            --push -t "$image:$tag" -t "ghcr.io/$image:$tag" .
+            --push "${args[@]}" .
           digest="$(jq -er '."containerimage.digest"' "$metadata")"
           docker buildx imagetools inspect --raw "$image@$digest" |
             jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
-          [[ "$(crane digest "ghcr.io/$image:$tag")" == "$digest" ]]
+          for tag in "${tags[@]}"; do
+            for ref in "$image:$tag" "ghcr.io/$image:$tag"; do
+              echo "Checking $ref against $digest"
+              [[ "$(crane digest "$ref")" == "$digest" ]]
+            done
+          done
 
   import:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'kubeclipper/kubectl' && github.ref == 'refs/heads/main'
