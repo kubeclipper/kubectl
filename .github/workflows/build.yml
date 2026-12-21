@@ -1,12 +1,6 @@
 name: build
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Existing kubectl version to copy from Docker Hub to GHCR
-        required: true
-        type: string
   push:
     branches:
       - main
@@ -34,11 +28,6 @@ jobs:
       - uses: imjasonh/setup-crane@v0.7
       - uses: docker/login-action@v4
         with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-
-      - uses: docker/login-action@v4
-        with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
@@ -59,10 +48,10 @@ jobs:
           elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
             tags=("$GITHUB_REF_NAME")
           fi
-          image=kubeclipper/kubectl
+          image=ghcr.io/kubeclipper/kubectl
           args=()
           for tag in "${tags[@]}"; do
-            args+=(-t "$image:$tag" -t "ghcr.io/$image:$tag")
+            args+=(-t "$image:$tag")
           done
           metadata="$RUNNER_TEMP/build.json"
           # ACR cannot mirror the extra attestation manifests in this index.
@@ -73,34 +62,6 @@ jobs:
           docker buildx imagetools inspect --raw "$image@$digest" |
             jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
           for tag in "${tags[@]}"; do
-            for ref in "$image:$tag" "ghcr.io/$image:$tag"; do
-              echo "Checking $ref against $digest"
-              [[ "$(crane digest "$ref")" == "$digest" ]]
-            done
+            echo "Checking $image:$tag against $digest"
+            [[ "$(crane digest "$image:$tag")" == "$digest" ]]
           done
-
-  import:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'kubeclipper/kubectl' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: imjasonh/setup-crane@v0.7
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Import an existing version without changing Docker Hub
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          source=docker.io/kubeclipper/kubectl
-          digest=$(crane digest "$source:$VERSION")
-          target=ghcr.io/kubeclipper/kubectl
-          crane index filter "$source@$digest" --platform linux/amd64 --platform linux/arm64 -t "$target:candidate-$GITHUB_RUN_ID"
-          index=$(crane digest "$target:candidate-$GITHUB_RUN_ID")
-          crane manifest "$target@$index" |
-            jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
-          crane tag "$target@$index" "$VERSION"
-          [[ "$(crane digest "$target:$VERSION")" == "$index" ]]
